@@ -1,6 +1,7 @@
 import argparse
 import csv
 import re
+from pathlib import Path
 
 UNIT = {
     "ppm": 1,
@@ -21,11 +22,7 @@ UNIT = {
 }
 
 CRITERIOS = [
-    "sensitivity",
-    "lod",
-    "response_time",
-    "recovery_time",
-    "operational_stability",
+    "sensitivity", "lod", "response_time", "recovery_time", "operational_stability",
 ]
 MENOR_MEJOR = {"lod", "response_time", "recovery_time"}
 MEJOR = {c: (min if c in MENOR_MEJOR else max) for c in CRITERIOS}
@@ -35,6 +32,10 @@ def valores(celda):
     """dimensional analysis step"""
     if not celda:
         return []
+    try:  # extractor cells are already plain numbers in standard units
+        return [float(celda)]
+    except ValueError:
+        pass
     out = []
     for parte in celda.split(";"):
         m = re.match(r"\s*([\d.]+)\s*(\S+)", parte)
@@ -51,7 +52,7 @@ def dominates(a, b, min_shared=2):
 u ≼ v) if and only if u is partially less than v, i.e., ∀i ∈ {1,...,k},ui ≤
 vi ∧∃i ∈ {1,...,k} : ui <vi.
 
-Executed over the subspace shared
+Executed over the shared subspace
 """
     shared = [c for c in CRITERIOS if c in a and c in b]
 
@@ -80,31 +81,35 @@ Executed over the subspace shared
 
 def main():
     ap = argparse.ArgumentParser(description="Pareto Frontier Analysis")
-    ap.add_argument("entrada")
+    ap.add_argument("entrada", nargs="?", default="resultados")
     ap.add_argument("--salida", default="pareto_frontier")
     ap.add_argument("--min-criterios", type=int, default=2)
     a = ap.parse_args()
 
-    # 1) Group by (documento, material)
+    # 1) (documento, material)
     materiales_unicos = {}
-    with open(a.entrada, encoding="utf-8") as f:
-        for r in csv.DictReader(f):
-            clave = (r["documento"], r["material"])
-            n_menc = int(r["n_menciones"]) if r["n_menciones"] else 0
+    entrada = Path(a.entrada)
+    for ruta in (sorted(entrada.glob("*_matriz.csv")) if entrada.is_dir() else [entrada]):
+        with open(ruta, encoding="utf-8-sig") as f:
+            for r in csv.DictReader(f):
+                r["documento"] = ruta.name.replace("_matriz.csv", "")  # extractor has no documento column
+                r.setdefault("n_menciones", "")                        # nor n_menciones
+                clave = (r["documento"], r["material"])
+                n_menc = int(r["n_menciones"]) if r["n_menciones"] else 0
 
-            # If duplicate entries exist for the same material in the same paper, keep highest mentions
-            if clave not in materiales_unicos:
-                materiales_unicos[clave] = r
-            else:
-                prev_menc = (
-                    int(materiales_unicos[clave]["n_menciones"])
-                    if materiales_unicos[clave]["n_menciones"]
-                    else 0
-                )
-                if n_menc > prev_menc:
+                # If duplicate entries exist for the same material in the same paper, keep highest mentions
+                if clave not in materiales_unicos:
                     materiales_unicos[clave] = r
+                else:
+                    prev_menc = (
+                        int(materiales_unicos[clave]["n_menciones"])
+                        if materiales_unicos[clave]["n_menciones"]
+                        else 0
+                    )
+                    if n_menc > prev_menc:
+                        materiales_unicos[clave] = r
 
-    # 2) Extract best raw metric value per criterion per material (some docs report mult of the same metric for a mat
+    # 2) xtract best raw metric value per criterion per material (some docs report mult of the same metric for a mat
     filas = []
     for (d, mat), r in materiales_unicos.items():
         mejor = {c: MEJOR[c](v) for c in CRITERIOS if (v := valores(r.get(c, "")))}
@@ -122,7 +127,7 @@ def main():
     # 3)  Pareto Dominance across the full  pool
     #Definition 8 (Pareto Optimal Set [1626, 277, 265]) : For a given
     #MOP, F(x), the Pareto Optimal Set, P∗, is defined as:
-    #P∗ := {x ∈ Ω |¬∃ x′ ∈ Ω F(x′
+    #P∗ := {x ∈ Ω |¬∃ x′ ∈ Ω F(x′
     #) ≼ F(x)}.
     for i, item_a in enumerate(filas):
         dominators = []
